@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { HomepageView } from "@/components/homepage/homepage-view";
 import { parsedDefaultHomepageContent } from "@/lib/homepage-content-schema";
@@ -18,6 +18,19 @@ vi.mock("@/components/team/core-team-section", () => ({
 
 vi.mock("@/components/motion/hero-grid-island", () => ({
   HeroGridIsland: () => null,
+}));
+
+// The canvas scenes are decorative; this suite only covers section visibility.
+vi.mock("@/components/motion/lazy-scenes", () => ({
+  GridScan: () => null,
+  LetterGlitch: () => null,
+  MagicBento: ({ items }: { items: { id: string }[] }) => (
+    <ul data-testid="magic-bento">
+      {items.map(item => (
+        <li key={item.id}>{item.id}</li>
+      ))}
+    </ul>
+  ),
 }));
 
 const UUID_1 = "11111111-1111-4111-8111-111111111111";
@@ -174,5 +187,63 @@ describe("HomepageView", () => {
     expect(
       screen.queryByText("No approved sponsors published yet"),
     ).not.toBeInTheDocument();
+  });
+
+  // Regression: a disabled section must not leak its navigation into another
+  // section (Greptile P1 on "Hidden sections still appear").
+  it("hides the achievements shortcut when the achievements section is disabled", () => {
+    render(
+      <HomepageView
+        achievements={[]}
+        announcements={[]}
+        content={{
+          ...parsedDefaultHomepageContent,
+          sections: parsedDefaultHomepageContent.sections.map((section) =>
+            section.key === "achievements" ? { ...section, enabled: false } : section,
+          ),
+        }}
+        featuredProjects={[]}
+        githubActivity={[]}
+        leaderboardEntries={[]}
+        sponsors={[]}
+        upcomingEvents={[]}
+      />,
+    );
+
+    // The community section keeps its own shortcuts ("Meet the team") while
+    // the disabled achievements section leaks nothing into it — checked inside
+    // that section so the separate About section's link cannot mask a leak.
+    const communitySection = screen
+      .getAllByRole("link", { name: /Meet the team/i })[0]
+      .closest("section");
+    expect(communitySection).not.toBeNull();
+    expect(
+      within(communitySection as HTMLElement).getByRole("link", { name: /Meet the team/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(communitySection as HTMLElement).queryByRole("link", { name: /Club achievements/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps the achievements shortcut when the achievements section is enabled", () => {
+    render(
+      <HomepageView
+        achievements={[]}
+        announcements={[]}
+        content={{
+          ...parsedDefaultHomepageContent,
+          sections: parsedDefaultHomepageContent.sections.map((section) =>
+            section.key === "achievements" ? { ...section, enabled: true } : section,
+          ),
+        }}
+        featuredProjects={[]}
+        githubActivity={[]}
+        leaderboardEntries={[]}
+        sponsors={[]}
+        upcomingEvents={[]}
+      />,
+    );
+
+    expect(screen.getByRole("link", { name: /Club achievements/i })).toBeInTheDocument();
   });
 });
