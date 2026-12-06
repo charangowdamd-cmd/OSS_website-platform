@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type HTMLAttributes } from 'react';
+import { createGapWatchdog, isSoftwareGL } from '@/components/motion/render-guard';
 import { cssColorToRgb } from '@/lib/css-color';
 import './GridScan.css';
 
@@ -579,6 +580,15 @@ export const GridScan = ({
     });
     if (!container || !canvas || !gl) return undefined;
 
+    // Software rasterizers (CI, Lighthouse, headless) cannot afford this
+    // scene's per-frame shader cost: even one frame can block the main thread
+    // for hundreds of milliseconds. Fall back to the static CSS backdrop and
+    // skip the entire WebGL pipeline so nothing is compiled or drawn.
+    if (isSoftwareGL(gl)) {
+      container.dataset.motionFallback = '';
+      return undefined;
+    }
+
     const room = link(gl, ROOM);
     const down = link(gl, DOWN);
     const blur = link(gl, BLUR);
@@ -605,20 +615,36 @@ export const GridScan = ({
 
     const motionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     let reduce = motionQuery?.matches ?? false;
+    let frozen = false;
+    let staticOnce = false;
+    // Clear any sweep and ping in flight so the single static repaint shows
+    // the settled scene instead of a frozen animation frame.
+    const settleStatic = () => {
+      introClock = 1;
+      scan.waiting = true;
+      scan.alpha = 0;
+      scan.start = time;
+      pings.length = 0;
+      pingAlpha.fill(0);
+    };
+    // Freeze when the environment cannot sustain the frame budget: settle the
+    // scene, repaint exactly once, and stop scheduling animation frames.
+    const freeze = () => {
+      if (frozen) return;
+      frozen = true;
+      settleStatic();
+      staticOnce = true;
+      last = 0;
+      wake();
+    };
+    const watchdog = createGapWatchdog(freeze);
     const onMotionChange = () => {
       reduce = motionQuery?.matches ?? false;
       // Re-seed the intro so a switch back to "no preference" plays in full and
       // a switch to "reduce" immediately settles on the static frame.
       introClock = settingsRef.current.intro && !reduce ? 0 : 1;
-      if (reduce) {
-        // Clear any sweep and ping in flight so the single static repaint
-        // shows the settled scene instead of a frozen animation frame.
-        scan.waiting = true;
-        scan.alpha = 0;
-        scan.start = time;
-        pings.length = 0;
-        pingAlpha.fill(0);
-      }
+      if (reduce) settleStatic();
+      staticOnce = true;
       last = 0;
       wake();
     };
@@ -813,6 +839,8 @@ export const GridScan = ({
     const frame = (now: number) => {
       raf = 0;
       if (contextLost) return;
+      if (frozen && !staticOnce) return;
+      staticOnce = false;
       if (!visible || document.hidden) return;
       const s = settingsRef.current;
       const dt = last ? clamp((now - last) / 1000, 0.001, 0.05) : 1 / 60;
@@ -865,6 +893,11 @@ export const GridScan = ({
         hover.strength > 0.002 ||
         (!reduce && s.parallax > 0 && !look.held) ||
         (s.points && !reduce && scan.alpha > 0);
+      if (!frozen) watchdog.tick(now);
+      if (frozen) {
+        last = 0;
+        return;
+      }
       if (busy) raf = requestAnimationFrame(frame);
       else last = 0;
     };
@@ -874,6 +907,7 @@ export const GridScan = ({
       // may be scheduled (from here or any event handler) until restoration
       // rebuilds the renderer with a fresh effect run.
       if (contextLost) return;
+      if (frozen && !staticOnce) return;
       if (!raf && visible && !document.hidden) raf = requestAnimationFrame(frame);
     }
 

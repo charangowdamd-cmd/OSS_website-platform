@@ -59,3 +59,17 @@
   opacity: 0;
   pointer-events: none;
 }
+
+/* Static backdrop used when the WebGL scene is skipped on software
+   rasterizers (CI, Lighthouse, headless): keeps the section's depth without
+   any GPU or main-thread cost. */
+.grid-scan[data-motion-fallback] {
+  background:
+    radial-gradient(120% 95% at 50% 0%, rgba(97, 220, 163, 0.08), transparent 60%),
+    radial-gradient(80% 70% at 50% 100%, rgba(97, 220, 163, 0.05), transparent 65%),
+    #0b0f0e;
+}
+
+.grid-scan[data-motion-fallback] .grid-scan-canvas {
+  display: none;
+}

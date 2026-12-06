@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type HTMLAttributes } from 'react';
+import { createGapWatchdog, isSoftwareGL } from '@/components/motion/render-guard';
 import { cssColorToRgb } from '@/lib/css-color';
 import './LetterGlitch.css';
 
@@ -289,6 +290,15 @@ const LetterGlitch = ({
     });
     if (!container || !canvas || !gl) return undefined;
 
+    // Software rasterizers (CI, Lighthouse, headless) cannot afford this
+    // scene's per-frame shader cost: even one frame can block the main thread
+    // for hundreds of milliseconds. Fall back to the static CSS backdrop and
+    // skip the entire WebGL pipeline so nothing is compiled or drawn.
+    if (isSoftwareGL(gl)) {
+      container.dataset.motionFallback = '';
+      return undefined;
+    }
+
     // Probe the atlas canvas before allocating anything on the GPU: returning
     // after link()/createVertexArray()/createTexture() would leak all of them.
     const atlas = document.createElement('canvas');
@@ -365,27 +375,45 @@ const LetterGlitch = ({
     let alive = true;
     let resizePending = false;
     let contextLost = false;
+    let frozen = false;
+    let staticOnce = false;
+    // Land on the settled static composition: complete the reveal and drop any
+    // in-flight walkers and glitch energy.
+    const settleStatic = () => {
+      for (let i = 0; i < count; i++) {
+        if (born[i] >= 0) born[i] = -1;
+        data[i * 4 + 1] = restValue(i);
+      }
+      introLeft = false;
+      activeCount = 0;
+      slot.fill(-1);
+      walkers.length = 0;
+      heat.fill(0);
+      dirty = true;
+    };
+    // Freeze when the environment cannot sustain the frame budget: settle the
+    // scene, repaint exactly once, and stop scheduling animation frames.
+    const freeze = () => {
+      if (frozen) return;
+      frozen = true;
+      settleStatic();
+      staticOnce = true;
+      last = 0;
+      wake();
+    };
+    const watchdog = createGapWatchdog(freeze);
     const onMotionChange = () => {
       reduce = motionQuery?.matches ?? false;
       if (reduce) {
-        // Land on the static frame immediately: complete the reveal, drop any
-        // in-flight walkers and glitch energy, then repaint exactly once.
-        for (let i = 0; i < count; i++) {
-          if (born[i] >= 0) born[i] = -1;
-          data[i * 4 + 1] = restValue(i);
-        }
-        introLeft = false;
-        activeCount = 0;
-        slot.fill(-1);
-        walkers.length = 0;
-        heat.fill(0);
-        dirty = true;
+        settleStatic();
+        staticOnce = true;
         last = 0;
         wake();
         return;
       }
       introLeft = settingsRef.current.intro;
       for (let i = 0; i < count; i++) if (born[i] >= 0) born[i] = clock + Math.random() * 0.3;
+      staticOnce = true;
       last = 0;
       wake();
     };
@@ -855,6 +883,8 @@ const LetterGlitch = ({
     const frame = (now: number) => {
       raf = 0;
       if (contextLost) return;
+      if (frozen && !staticOnce) return;
+      staticOnce = false;
       if (resizePending) {
         resizePending = false;
         applyResize();
@@ -938,6 +968,11 @@ const LetterGlitch = ({
         introLeft ||
         (pointer.presence !== 0 && pointer.presence !== 1) ||
         pointer.stir > 0;
+      if (!frozen) watchdog.tick(now);
+      if (frozen) {
+        last = 0;
+        return;
+      }
       if (busy) raf = requestAnimationFrame(frame);
       else last = 0;
     };
@@ -947,12 +982,14 @@ const LetterGlitch = ({
       // may be scheduled (from here or any event handler) until restoration
       // rebuilds the renderer with a fresh effect run.
       if (contextLost) return;
+      if (frozen && !staticOnce) return;
       if (!raf && visible && !document.hidden) raf = requestAnimationFrame(frame);
     }
 
     const resize = () => {
       if (contextLost) return;
       resizePending = true;
+      staticOnce = true;
       wake();
     };
 

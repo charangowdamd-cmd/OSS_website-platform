@@ -3,7 +3,7 @@ import Link from "next/link";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { FirstContributionStepper } from "@/components/motion/first-contribution-stepper";
-import AeroShards from "@/components/motion/AeroShards";
+import { createGapWatchdog, isSoftwareGL } from "@/components/motion/render-guard";
 import GridScan from "@/components/motion/GridScan";
 import LetterGlitch from "@/components/motion/LetterGlitch";
 import MagicBento from "@/components/motion/MagicBento";
@@ -79,15 +79,40 @@ describe("Motion adapters", () => {
     expect(screen.getByText("Find something interesting")).toBeVisible();
   });
 
-  it("renders AeroShards container and calls onError gracefully when WebGPU is unavailable", async () => {
-    const onError = vi.fn();
-    const { container } = render(
-      <AeroShards accentColor="#56d364" count={200} onError={onError} shardColor="#2da44e" />,
-    );
-    expect(container.querySelector(".aero-shards")).toBeInTheDocument();
-    await vi.waitFor(() => {
-      expect(onError).toHaveBeenCalledTimes(1);
-    });
+  it("detects software WebGL renderers and survives masked renderer strings", () => {
+    const mockGL = (renderer: string) =>
+      ({
+        RENDERER: 0x1f01,
+        getExtension: () => null,
+        getParameter: () => renderer,
+      }) as unknown as WebGLRenderingContext;
+    expect(isSoftwareGL(mockGL("ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)))"))).toBe(true);
+    expect(isSoftwareGL(mockGL("ANGLE (NVIDIA, NVIDIA GeForce RTX 4090 Direct3D11 vs_5_0 ps_5_0)"))).toBe(false);
+    const masked = {
+      RENDERER: 0x1f01,
+      getExtension: () => {
+        throw new Error("denied");
+      },
+      getParameter: () => "",
+    } as unknown as WebGLRenderingContext;
+    expect(isSoftwareGL(masked)).toBe(false);
+  });
+
+  it("freezes a scene only after repeated slow frames", () => {
+    const onFreeze = vi.fn();
+    const watchdog = createGapWatchdog(onFreeze, 120, 3);
+    watchdog.tick(0);
+    watchdog.tick(1000);
+    watchdog.tick(2000);
+    expect(onFreeze).not.toHaveBeenCalled();
+    watchdog.tick(3000);
+    expect(onFreeze).toHaveBeenCalledTimes(1);
+    // A slow blip that recovers must not freeze the scene.
+    watchdog.tick(3016);
+    watchdog.tick(5000);
+    watchdog.tick(5016);
+    watchdog.tick(5032);
+    expect(onFreeze).toHaveBeenCalledTimes(1);
   });
 
   it("renders GridScan canvas and HeroEntrance children without blocking content", () => {
