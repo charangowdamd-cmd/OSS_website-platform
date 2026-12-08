@@ -8,6 +8,10 @@ const PING_LIFE = 2.4;
 const INTRO_SECONDS = 2.2;
 const EYE_DISTANCE = 1.25;
 const FACE_API_URL = 'https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js';
+// Subresource Integrity hash (sha384) of face-api.min.js@0.22.2. Without it a
+// compromised jsDelivr could execute arbitrary script on the page. Regenerate
+// with: curl -sL <url> | openssl dgst -sha384 -binary | openssl base64 -A
+const FACE_API_INTEGRITY = 'sha384-gzn2n++arkvyhdNLmUf1s6F5NZ8iAbZ7FhIt+Zw7Jlf1n/vNTmZ3+cYr7S4ogyco';
 const MODELS_URL = 'https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@0.22.2/weights';
 const STYLES = { solid: 0, dashed: 1, dotted: 2 };
 
@@ -152,7 +156,9 @@ Light illuminate(vec3 h, int face, vec2 uv, vec2 foot, float blur) {
   l.grid = max(minor * 0.75, major) / blur;
   float z = h.z;
   l.fade = depthFade(z);
-  l.reveal = smoothstep(uReveal, uReveal - 0.2, z);
+  // Ascending edges (GLSL leaves smoothstep undefined when edge0 >= edge1);
+  // the result is inverted so the reveal still fades out with depth.
+  l.reveal = 1.0 - smoothstep(uReveal - 0.2, uReveal, z);
   float zFoot = face == 0 ? f.x : (face == 1 ? f.y : 0.0);
   float width = max(uScanWidth, zFoot * 1.1);
   float dz = z - uScanZ;
@@ -167,7 +173,7 @@ Light illuminate(vec3 h, int face, vec2 uv, vec2 foot, float blur) {
     if (alpha <= 0.0) continue;
     float dist = length(h - uPing[i].xyz) - uPing[i].w;
     l.ping += exp(-dist * dist / 0.0012) * alpha;
-    l.wake += exp(min(dist, 0.0) / 0.22) * smoothstep(0.03, -0.03, dist) * alpha;
+    l.wake += exp(min(dist, 0.0) / 0.22) * (1.0 - smoothstep(-0.03, 0.03, dist)) * alpha;
   }
   return l;
 }
@@ -405,6 +411,8 @@ const loadFaceApi = () => {
       const script = document.createElement('script');
       script.src = FACE_API_URL;
       script.async = true;
+      script.crossOrigin = 'anonymous';
+      script.integrity = FACE_API_INTEGRITY;
       script.onload = () => (window.faceapi ? resolve(window.faceapi) : reject(new Error('face-api.js')));
       script.onerror = () => {
         faceApiLoader = null;
@@ -452,6 +460,7 @@ const STATUS_LABELS = {
  * @property {boolean} [intro]
  * @property {boolean} [lightMode]
  * @property {number} [dpr]
+ * @property {() => void} [onFail] Called when WebGL2 or its shaders cannot start, so the caller can render a fallback.
  * @property {string} [className]
  * @property {import('react').CSSProperties} [style]
  */
@@ -487,6 +496,7 @@ export const GridScan = ({
   intro = true,
   lightMode = false,
   dpr,
+  onFail,
   className = '',
   style,
   ...rest
@@ -496,6 +506,7 @@ export const GridScan = ({
   const videoRef = useRef(null);
   const wakeRef = useRef(null);
   const headRef = useRef(null);
+  const failRef = useRef(onFail);
   const [status, setStatus] = useState('loading');
   const settings = {
     linesColor: linesColor ?? (lightMode ? '#d4d4d8' : '#4d4757'),
@@ -524,7 +535,11 @@ export const GridScan = ({
     dpr
   };
   const settingsRef = useRef(settings);
-  // Sync the latest settings after render (not during it) so the animation loop reads fresh props.
+  // Sync the latest settings and the failure handler after render (not during it)
+  // so the animation loop and its escape hatch read fresh props.
+  useEffect(() => {
+    failRef.current = onFail;
+  });
   useEffect(() => {
     settingsRef.current = settings;
   });
@@ -539,13 +554,24 @@ export const GridScan = ({
       depth: false,
       stencil: false
     });
-    if (!container || !canvas || !gl) return undefined;
+    if (!container || !canvas) return undefined;
+    // Reporting startup failure lets GridScanIsland swap in the lightweight 2D
+    // grid instead of leaving a blank canvas (no WebGL2, or a driver that cannot
+    // compile/link the shaders).
+    if (!gl) {
+      failRef.current?.();
+      return undefined;
+    }
 
     const room = link(gl, ROOM);
     const down = link(gl, DOWN);
     const blur = link(gl, BLUR);
     const composite = link(gl, COMPOSITE);
-    if (!room || !down || !blur || !composite) return undefined;
+    if (!room || !down || !blur || !composite) {
+      [room, down, blur, composite].forEach(item => item && gl.deleteProgram(item.program));
+      failRef.current?.();
+      return undefined;
+    }
     const vao = gl.createVertexArray();
     const scene = createTarget(gl);
     const light = createTarget(gl);
@@ -564,7 +590,6 @@ export const GridScan = ({
       let rgb = [1, 1, 1];
       if (probe) {
         probe.clearRect(0, 0, 1, 1);
-        probe.fillStyle = '#000000';
         probe.fillStyle = key;
         probe.fillRect(0, 0, 1, 1);
         const [r, g, b] = probe.getImageData(0, 0, 1, 1).data;
@@ -574,7 +599,11 @@ export const GridScan = ({
       return rgb;
     };
 
-    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    // Read the preference live rather than once at mount: a visitor can turn
+    // reduced motion on while the hero is open, and the frame loop, the pointer
+    // handlers and the camera drift all have to honour the new value.
+    const motionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const motion = { reduce: motionQuery?.matches ?? false };
     const view = { width: 1, height: 1, ratio: 1 };
     const eye = { x: 0, y: 0, vx: 0, vy: 0, tx: 0, ty: 0, f: EYE_DISTANCE, vf: 0, tf: EYE_DISTANCE };
     const pointer = { x: 0, y: 0, inside: false };
@@ -586,7 +615,7 @@ export const GridScan = ({
     const pingData = new Float32Array(MAX_PINGS * 4);
     const pingAlpha = new Float32Array(MAX_PINGS);
     let time = 0;
-    let introClock = settingsRef.current.intro && !reduce ? 0 : 1;
+    let introClock = settingsRef.current.intro && !motion.reduce ? 0 : 1;
     let raf = 0;
     let last = 0;
     let visible = true;
@@ -638,7 +667,7 @@ export const GridScan = ({
       }
       if (scan.waiting) {
         scan.alpha = 0;
-        if (s.autoScan && !reduce && time - scan.start >= s.delay) startSweep(s);
+        if (s.autoScan && !motion.reduce && time - scan.start >= s.delay) startSweep(s);
         return;
       }
       const k = (time - scan.start) / s.duration;
@@ -674,7 +703,7 @@ export const GridScan = ({
 
     const aimEye = s => {
       const aspect = view.width / view.height;
-      const drift = reduce ? 0 : 1;
+      const drift = motion.reduce ? 0 : 1;
       const nx = look.held ? look.x : (Math.sin(time * 0.21) * 0.2 + Math.sin(time * 0.083 + 1.3) * 0.12) * drift;
       const ny = look.held ? look.y : Math.sin(time * 0.17 + 2.1) * 0.16 * drift;
       eye.tx = nx * s.parallax * 0.22 * aspect;
@@ -686,8 +715,13 @@ export const GridScan = ({
       view.width = Math.max(1, container.clientWidth);
       view.height = Math.max(1, container.clientHeight);
       view.ratio = Math.min(s.dpr || window.devicePixelRatio || 1, 2);
-      canvas.width = Math.max(1, Math.round(view.width * view.ratio));
-      canvas.height = Math.max(1, Math.round(view.height * view.ratio));
+      // Render targets are capped by the driver's texture limit. A wide hero on a
+      // high-DPR screen can otherwise ask for a texture larger than
+      // MAX_TEXTURE_SIZE, which leaves the framebuffer incomplete and blanks the
+      // grid. The targets stay inside the limit while the canvas keeps its size.
+      const maxSize = Math.max(1, gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096);
+      canvas.width = Math.max(1, Math.min(Math.round(view.width * view.ratio), maxSize));
+      canvas.height = Math.max(1, Math.min(Math.round(view.height * view.ratio), maxSize));
       sizeTarget(gl, scene, canvas.width, canvas.height);
       sizeTarget(gl, light, canvas.width, canvas.height);
       gl.bindFramebuffer(gl.FRAMEBUFFER, sceneBuffer);
@@ -702,6 +736,17 @@ export const GridScan = ({
       gl.bindFramebuffer(gl.FRAMEBUFFER, bloomBufferB);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, bloomB.texture, 0);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      // An incomplete target (e.g. an allocation the driver rejected) would render
+      // nothing at all, so report the failure and let the island show the 2D grid.
+      const complete = [sceneBuffer, bloomBufferA, bloomBufferB].every(buffer => {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, buffer);
+        return gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      });
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      if (!complete) {
+        failRef.current?.();
+        return;
+      }
       draw();
       wake();
     };
@@ -798,7 +843,7 @@ export const GridScan = ({
       aimEye(s);
       updateEye(dt);
 
-      const aim = s.interactive && pointer.inside && !reduce ? 1 : 0;
+      const aim = s.interactive && pointer.inside && !motion.reduce ? 1 : 0;
       if (aim) {
         const target = castRay(pointer.x, pointer.y);
         if (!hover.ready) Object.assign(hover, target, { ready: true });
@@ -832,13 +877,13 @@ export const GridScan = ({
         Math.abs(eye.vx) + Math.abs(eye.vy) + Math.abs(eye.vf) > 1e-4;
       const busy =
         introClock < 1 ||
-        (!reduce && s.autoScan) ||
+        (!motion.reduce && s.autoScan) ||
         !scan.waiting ||
         pings.length > 0 ||
         settling ||
         hover.strength > 0.002 ||
-        (!reduce && s.parallax > 0 && !look.held) ||
-        (s.points && !reduce && scan.alpha > 0);
+        (!motion.reduce && s.parallax > 0 && !look.held) ||
+        (s.points && !motion.reduce && scan.alpha > 0);
       if (busy) raf = requestAnimationFrame(frame);
       else last = 0;
     };
@@ -864,7 +909,7 @@ export const GridScan = ({
       if (inside) {
         window.clearTimeout(leaveTimer);
         leaveTimer = 0;
-        if (!headRef.current?.active && s.interactive && !reduce) setLook(u * 2 - 1, v * 2 - 1, true);
+        if (!headRef.current?.active && s.interactive && !motion.reduce) setLook(u * 2 - 1, v * 2 - 1, true);
         wake();
       } else if (was && !leaveTimer) {
         leaveTimer = window.setTimeout(() => {
@@ -879,7 +924,7 @@ export const GridScan = ({
     const onPointerDown = event => {
       const s = settingsRef.current;
       const { u, v, inside } = locate(event);
-      if (!inside || reduce || s.clickEffect === 'none') return;
+      if (!inside || motion.reduce || s.clickEffect === 'none') return;
       if (s.clickEffect === 'scan') {
         if (introClock >= 1) startSweep(s);
       } else {
@@ -898,7 +943,7 @@ export const GridScan = ({
 
     const onOrientation = event => {
       const s = settingsRef.current;
-      if (!s.enableGyro || headRef.current?.active || reduce || event.gamma === null || event.beta === null) return;
+      if (!s.enableGyro || headRef.current?.active || motion.reduce || event.gamma === null || event.beta === null) return;
       if (!tilt.ready) Object.assign(tilt, { gamma: event.gamma, beta: event.beta, ready: true });
       setLook((event.gamma - tilt.gamma) / 25, (event.beta - tilt.beta) / -25, true);
       wake();
@@ -916,6 +961,29 @@ export const GridScan = ({
       last = 0;
       wake();
     };
+
+    // Entering reduced motion mid-visit must stop the sweep, the pings, the
+    // camera drift and the pointer follow, then repaint a static grid. Leaving
+    // reduced motion resumes the animation.
+    const onMotionPreference = () => {
+      const next = motionQuery?.matches ?? false;
+      if (next === motion.reduce) return;
+      motion.reduce = next;
+      if (motion.reduce) {
+        scan.waiting = true;
+        scan.alpha = 0;
+        pings.length = 0;
+        pingAlpha.fill(0);
+        hover.strength = 0;
+        pointer.inside = false;
+        look.held = false;
+        Object.assign(eye, { x: 0, y: 0, vx: 0, vy: 0, tx: 0, ty: 0, f: EYE_DISTANCE, vf: 0, tf: EYE_DISTANCE });
+        introClock = 1;
+      }
+      last = 0;
+      wake();
+    };
+    motionQuery?.addEventListener?.('change', onMotionPreference);
 
     const resizeObserver = new ResizeObserver(resize);
     resizeObserver.observe(container);
@@ -936,7 +1004,7 @@ export const GridScan = ({
     headRef.current = {
       active: false,
       move: (nx, ny, near) => {
-        if (reduce) return;
+        if (motion.reduce) return;
         setLook(nx * 1.3, ny * 1.3, true);
         eye.tf = EYE_DISTANCE * clamp(near, 0.6, 1.6);
         wake();
@@ -957,6 +1025,7 @@ export const GridScan = ({
       headRef.current = null;
       resizeObserver.disconnect();
       intersection.disconnect();
+      motionQuery?.removeEventListener?.('change', onMotionPreference);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('deviceorientation', onOrientation);
@@ -1000,7 +1069,16 @@ export const GridScan = ({
           return;
         }
         video.srcObject = stream;
-        await video.play();
+        try {
+          await video.play();
+        } catch (error) {
+          // getUserMedia already granted the camera: release it immediately rather
+          // than leaving the track live until the effect unmounts.
+          stream.getTracks().forEach(track => track.stop());
+          stream = null;
+          video.srcObject = null;
+          throw error;
+        }
         setStatus('searching');
         const options = new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.45 });
         const detect = async () => {

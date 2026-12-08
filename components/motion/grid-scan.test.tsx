@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { render } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { GridScan } from "@/components/motion/grid-scan";
 
 describe("GridScan", () => {
@@ -18,6 +18,14 @@ describe("GridScan", () => {
   it("does not render a camera element unless webcam tracking is enabled", () => {
     const { container } = render(<GridScan />);
     expect(container.querySelector("video")).toBeNull();
+  });
+
+  it("reports a startup failure so callers can render a fallback", () => {
+    // jsdom has no WebGL2 context, which is the same path a real browser without
+    // WebGL2 takes: GridScan must signal it rather than leave a blank canvas.
+    const onFail = vi.fn();
+    render(<GridScan onFail={onFail} />);
+    expect(onFail).toHaveBeenCalled();
   });
 
   it("passes extra props and custom class names through to the container", () => {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import { HeroGridIsland } from "@/components/motion/hero-grid-island";
 
@@ -15,11 +15,28 @@ const GridScan = dynamic(
 // the lightweight 2D hero grid instead.
 const WIDE_SCREEN_QUERY = "(min-width: 768px)";
 
+// Shader compilation and the first draw are main-thread work. Mounting the canvas
+// on the first idle slot keeps that work off the hydration and LCP critical path.
+const IDLE_TIMEOUT_MS = 800;
+
+type IdleWindow = Window & {
+  requestIdleCallback?: (
+    callback: (deadline: { didTimeout: boolean; timeRemaining: () => number }) => void,
+    options?: { timeout: number },
+  ) => number;
+  cancelIdleCallback?: (handle: number) => void;
+};
+
 // Decorative hero background (React Bits GridScan, JavaScript + CSS variant).
 // Pointer listeners are on the window, so the wrapper ignores pointer events and
 // never blocks links or buttons placed above it.
 export function GridScanIsland() {
   const [wideScreen, setWideScreen] = useState<boolean | null>(null);
+  const [ready, setReady] = useState(false);
+  // Set when the WebGL renderer cannot start (no WebGL2, a shader that fails to
+  // link, or an incomplete framebuffer) so the 2D grid keeps the hero alive.
+  const [webglFailed, setWebglFailed] = useState(false);
+  const handleFail = useCallback(() => setWebglFailed(true), []);
 
   useEffect(() => {
     const query = window.matchMedia(WIDE_SCREEN_QUERY);
@@ -29,8 +46,21 @@ export function GridScanIsland() {
     return () => query.removeEventListener("change", update);
   }, []);
 
+  useEffect(() => {
+    const idle = window as IdleWindow;
+    if (typeof idle.requestIdleCallback === "function") {
+      const handle = idle.requestIdleCallback(() => setReady(true), {
+        timeout: IDLE_TIMEOUT_MS,
+      });
+      return () => idle.cancelIdleCallback?.(handle);
+    }
+    const handle = window.setTimeout(() => setReady(true), 0);
+    return () => window.clearTimeout(handle);
+  }, []);
+
   if (wideScreen === null) return null;
-  if (!wideScreen) return <HeroGridIsland />;
+  if (!wideScreen || webglFailed) return <HeroGridIsland />;
+  if (!ready) return null;
 
   return (
     <div aria-hidden="true" className="pointer-events-none absolute inset-0">
@@ -39,6 +69,7 @@ export function GridScanIsland() {
         clickEffect="ping"
         depth={3}
         linesColor="#4d4757"
+        onFail={handleFail}
         scanColor="#10b981"
         scanDelay={1.6}
         scanDuration={2.4}
