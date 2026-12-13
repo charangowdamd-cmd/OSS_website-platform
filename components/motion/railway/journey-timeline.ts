@@ -11,21 +11,28 @@ function smoothstep(t: number): number {
  * Remaps linear scroll progress [0, 1] into a curve with smooth deceleration
  * and a visual hold plateau at each station's progressCenter.
  */
-export function remapProgress(raw: number, stations: StationMeasurement[]): number {
+export function remapProgress(
+  raw: number,
+  stations: StationMeasurement[],
+  targets: number[] = stations.map((station) => station.progressCenter),
+): number {
   const p = Math.max(0, Math.min(1, raw));
   if (stations.length === 0) return p;
 
   const entryOf = (i: number) => {
-    const prevCenter = i > 0 ? stations[i - 1].progressCenter : 0;
-    return prevCenter + (stations[i].progressCenter - prevCenter) * 0.92;
+    const center = targets[i] ?? stations[i].progressCenter;
+    const prevCenter = i > 0 ? (targets[i - 1] ?? stations[i - 1].progressCenter) : 0;
+    return prevCenter + (center - prevCenter) * 0.92;
   };
   const exitOf = (i: number) => {
-    const nextCenter = i < stations.length - 1 ? stations[i + 1].progressCenter : 1;
-    return stations[i].progressCenter + (nextCenter - stations[i].progressCenter) * 0.08;
+    const center = targets[i] ?? stations[i].progressCenter;
+    const nextCenter = i < stations.length - 1 ? (targets[i + 1] ?? stations[i + 1].progressCenter) : 1;
+    return center + (nextCenter - center) * 0.08;
   };
 
   for (let i = 0; i < stations.length; i++) {
     const s = stations[i];
+    const center = targets[i] ?? s.progressCenter;
     const prevEnd = i > 0 ? stations[i - 1].progressEnd : 0;
     const prevExit = i > 0 ? exitOf(i - 1) : 0;
     const entryVal = entryOf(i);
@@ -41,12 +48,12 @@ export function remapProgress(raw: number, stations: StationMeasurement[]): numb
       const span = Math.max(1e-5, s.progressEnd - s.progressStart);
       const local = (p - s.progressStart) / span;
       if (local < 0.35) {
-        return entryVal + (s.progressCenter - entryVal) * smoothstep(local / 0.35);
+        return entryVal + (center - entryVal) * smoothstep(local / 0.35);
       }
       if (local <= 0.65) {
-        return s.progressCenter;
+        return center;
       }
-      return s.progressCenter + (exitVal - s.progressCenter) * smoothstep((local - 0.65) / 0.35);
+      return center + (exitVal - center) * smoothstep((local - 0.65) / 0.35);
     }
   }
 
@@ -56,6 +63,21 @@ export function remapProgress(raw: number, stations: StationMeasurement[]): numb
   const span = Math.max(1e-5, 1 - last.progressEnd);
   const t = (p - last.progressEnd) / span;
   return lastExit + (1 - lastExit) * t;
+}
+
+// The route is vertically monotonic, so binary search finds the distance at
+// each marker height without mixing scroll fractions with path-length fractions.
+export function stationPathTargets(path: SVGPathElement, totalLength: number, stations: StationMeasurement[]): number[] {
+  return stations.map((station) => {
+    let low = 0;
+    let high = totalLength;
+    for (let i = 0; i < 24; i++) {
+      const mid = (low + high) / 2;
+      if (path.getPointAtLength(mid).y < station.stopY) low = mid;
+      else high = mid;
+    }
+    return (low + high) / (2 * totalLength);
+  });
 }
 
 function sampleTangent(path: SVGPathElement, distance: number, totalLength: number) {
@@ -154,6 +176,7 @@ export function createJourneyTimeline(params: {
   } = params;
   const totalLength = Math.max(1, pathEl.getTotalLength());
   const scale = getTrainScale(mode);
+  const targets = stationPathTargets(pathEl, totalLength, route.stations);
 
   const loco = trainRoot.querySelector<SVGGElement>("#train-locomotive");
 
@@ -170,7 +193,7 @@ export function createJourneyTimeline(params: {
   const activeIdRef = { current: null as string | null };
 
   const renderFrame = (rawProgress: number) => {
-    const mapped = remapProgress(rawProgress, route.stations);
+    const mapped = remapProgress(rawProgress, route.stations, targets);
     const dist = mapped * totalLength;
 
     if (highlightPathEl) {
@@ -198,23 +221,26 @@ export function createJourneyTimeline(params: {
     setupStations(route.stations, rawProgress, activeIdRef);
   };
 
-  const mainTrigger = ScrollTrigger.create({
-    trigger: container,
-    start: "top 65%",
-    end: "bottom 92%",
-    scrub: 0.4,
-    onUpdate: (self) => {
-      isMoving = Math.abs(self.getVelocity()) > 8;
-      renderFrame(self.progress);
+  const progress = { value: 0 };
+  const tween = gsap.to(progress, {
+    value: 1,
+    ease: "none",
+    onUpdate: () => renderFrame(progress.value),
+    scrollTrigger: {
+      trigger: container,
+      start: "top 65%",
+      end: "bottom 92%",
+      scrub: 0.4,
+      onUpdate: (self) => { isMoving = Math.abs(self.getVelocity()) > 8; },
     },
   });
-
-  renderFrame(mainTrigger.progress);
+  renderFrame(progress.value);
 
   const cardTriggers = setupCards(route.stations);
 
   const cleanup = () => {
-    mainTrigger.kill();
+    tween.scrollTrigger?.kill();
+    tween.kill();
     cardTriggers.forEach((t) => t.kill());
   };
 

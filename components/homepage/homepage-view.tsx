@@ -268,7 +268,7 @@ export function HomepageView({
     ),
     github_activity: (
       <Reveal>
-        <section className="border-y border-border bg-surface">
+        <section className="border-y border-border">
           <div className="mx-auto grid max-w-6xl gap-10 px-5 py-16 sm:px-8 md:grid-cols-[1fr_1.2fr] md:py-20">
             <div>
               <SectionHeader
@@ -533,7 +533,7 @@ export function HomepageView({
       <Reveal>
         <section
           aria-labelledby="leaderboard-heading"
-          className="border-y border-border bg-surface"
+          className="border-y border-border"
         >
           <div className="mx-auto max-w-6xl px-5 py-16 sm:px-8 sm:py-20">
             <SectionHeader
@@ -760,7 +760,7 @@ export function HomepageView({
     ),
     community: (
       <Reveal>
-        <section className="border-y border-border bg-surface">
+        <section className="border-y border-border">
           <div className="mx-auto grid max-w-6xl gap-8 px-5 py-14 sm:px-8 md:grid-cols-[1fr_auto] md:items-center">
             <SectionHeader
               description={content.community_description}
@@ -944,10 +944,14 @@ export function HomepageView({
             .sort((a, b) => a.order - b.order)
             .map((section) => (
               <div
+                className="relative"
                 data-station={section.key}
                 key={section.key}
               >
-                {sections[section.key]}
+                {["github_activity", "leaderboard", "community"].includes(section.key) ? (
+                  <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-surface" />
+                ) : null}
+                <div className="relative z-20">{sections[section.key]}</div>
               </div>
             ))}
         </RailwayJourney>

@@ -39,10 +39,10 @@ export function RailwayJourney({ children }: { children: ReactNode }) {
     const container = containerRef.current;
     if (!container) return;
 
-    const prefersReduced = window.matchMedia(
-      "(prefers-reduced-motion: reduce)",
-    ).matches;
-    setReducedMotion(prefersReduced);
+    const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const updateMotion = () => setReducedMotion(motionQuery.matches);
+    updateMotion();
+    motionQuery.addEventListener("change", updateMotion);
 
     let idleId: number | undefined;
     let timeoutId: number | undefined;
@@ -62,6 +62,7 @@ export function RailwayJourney({ children }: { children: ReactNode }) {
     if (typeof IntersectionObserver === "undefined") {
       scheduleReady();
       return () => {
+        motionQuery.removeEventListener("change", updateMotion);
         if (idleId !== undefined) window.cancelIdleCallback(idleId);
         if (timeoutId !== undefined) window.clearTimeout(timeoutId);
       };
@@ -81,6 +82,7 @@ export function RailwayJourney({ children }: { children: ReactNode }) {
 
     return () => {
       observer.disconnect();
+      motionQuery.removeEventListener("change", updateMotion);
       if (idleId !== undefined) window.cancelIdleCallback(idleId);
       if (timeoutId !== undefined) window.clearTimeout(timeoutId);
     };
@@ -225,6 +227,7 @@ export function RailwayJourney({ children }: { children: ReactNode }) {
           duration: 1.0,
           wheelMultiplier: 0.9,
           smoothWheel: true,
+          allowNestedScroll: true,
         });
         lenis.on("scroll", ScrollTrigger.update);
         tickerCallback = (time: number) => {
@@ -374,7 +377,7 @@ export function RailwayJourney({ children }: { children: ReactNode }) {
           </svg>
         </div>
       ) : null}
-      <div className="relative z-20">{children}</div>
+      <div>{children}</div>
     </div>
   );
 }

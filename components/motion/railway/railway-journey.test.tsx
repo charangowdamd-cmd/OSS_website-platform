@@ -4,7 +4,7 @@ import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { describe, expect, it } from "vitest";
 import { buildPath } from "./build-path";
-import { createJourneyTimeline, remapProgress, setupStations } from "./journey-timeline";
+import { createJourneyTimeline, remapProgress, setupStations, stationPathTargets } from "./journey-timeline";
 import { RailwayJourney } from "./railway-journey";
 import { TrainSvg } from "./train-svg";
 import type { StationMeasurement } from "./types";
@@ -44,6 +44,18 @@ describe("railway journey + ScrollStack", () => {
       expect(val).toBeGreaterThanOrEqual(prev - 1e-9);
       prev = val;
     }
+  });
+
+  it("maps scroll plateaus to path distance rather than vertical progress", () => {
+    const station = makeStation("s1", 0.15, 0.2, 0.25);
+    station.stopY = 250;
+    // The first half of this path travels horizontally, then descends.
+    const path = { getPointAtLength: (distance: number) => ({ y: Math.max(0, distance - 500) }) } as SVGPathElement;
+    const targets = stationPathTargets(path, 1000, [station]);
+    expect(targets[0]).toBeCloseTo(0.75, 5);
+    expect(remapProgress(0.2, [station], targets)).toBeCloseTo(0.75, 5);
+    expect(remapProgress(0, [station], targets)).toBeCloseTo(0);
+    expect(remapProgress(1, [station], targets)).toBeCloseTo(1);
   });
 
   it("tracks one active station at a time with no glow or flip classes", () => {

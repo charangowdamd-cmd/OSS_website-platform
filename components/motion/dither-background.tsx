@@ -132,8 +132,9 @@ export function Background({ speed = "slow", grain = false, className, children,
     const u = (name: string) => gl.getUniformLocation(program, name);
     const uniforms = { res: u("uRes"), time: u("uTime"), colours: ["uC0", "uC1", "uC2", "uC3"].map(u) };
 
-    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const rate = reduced ? 0 : (RATE[speed] ?? RATE.slow);
+    const motionQuery = matchMedia("(prefers-reduced-motion: reduce)");
+    let reduced = motionQuery.matches;
+    let rate = reduced ? 0 : (RATE[speed] ?? RATE.slow);
     let current = readColours(el);
     let target = current;
     let time = 4.0;
@@ -170,6 +171,13 @@ export function Background({ speed = "slow", grain = false, className, children,
       }
     };
 
+    const onMotionChange = (event: MediaQueryListEvent) => {
+      reduced = event.matches;
+      rate = reduced ? 0 : (RATE[speed] ?? RATE.slow);
+      wake();
+    };
+    motionQuery.addEventListener("change", onMotionChange);
+
     const sizes = new ResizeObserver(() => {
       resize();
       wake();
@@ -193,6 +201,7 @@ export function Background({ speed = "slow", grain = false, className, children,
     wake();
     return () => {
       cancelAnimationFrame(frame);
+      motionQuery.removeEventListener("change", onMotionChange);
       sizes.disconnect();
       seen.disconnect();
       recolour.disconnect();
